@@ -2932,6 +2932,34 @@ class DeviceCachingAllocator {
 
     AT_ASSERT(dst->is_split() && src->is_split());
 
+    size_t subsumed_size = 0;
+    
+    // 智能合并逻辑：不仅合并相邻块，还尝试合并附近的块
+    // 检查是否可以合并当前块和源块
+    bool can_merge = false;
+    if (dst->prev == src) { // [src dst]
+      can_merge = true;
+    } else if (dst->next == src) { // [dst src]
+      can_merge = true;
+    } else {
+      // 检查是否为同一内存段且地址连续
+      if (dst->expandable_segment_ == src->expandable_segment_) {
+        char* dst_end = static_cast<char*>(dst->ptr) + dst->size;
+        char* src_start = static_cast<char*>(src->ptr);
+        char* src_end = static_cast<char*>(src->ptr) + src->size;
+        char* dst_start = static_cast<char*>(dst->ptr);
+        
+        // 检查是否连续
+        if (dst_end == src_start || src_end == dst_start) {
+          can_merge = true;
+        }
+      }
+    }
+    
+    if (!can_merge) {
+      return 0;
+    }
+    
     if (dst->prev == src) { // [src dst]
       dst->ptr = src->ptr;
       dst->prev = src->prev;
@@ -2940,13 +2968,30 @@ class DeviceCachingAllocator {
       }
       dst->context_when_segment_allocated =
           std::move(src->context_when_segment_allocated);
-    } else { // [dest src]
+      subsumed_size = src->size;
+    } else { // [dest src] or other continuous cases
       dst->next = src->next;
       if (dst->next) {
         dst->next->prev = dst;
       }
+      subsumed_size = src->size;
+      
+      // 处理地址顺序问题
+      if (static_cast<char*>(src->ptr) < static_cast<char*>(dst->ptr)) {
+        // src在dst前面，交换指针和大小
+        void* temp_ptr = dst->ptr;
+        size_t temp_size = dst->size;
+        dst->ptr = src->ptr;
+        dst->size = src->size;
+        src->ptr = temp_ptr;
+        src->size = temp_size;
+        
+        // 更新context
+        dst->context_when_segment_allocated =
+            std::move(src->context_when_segment_allocated);
+      }
     }
-    const size_t subsumed_size = src->size;
+    
     dst->size += subsumed_size;
     // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
     auto erased =
